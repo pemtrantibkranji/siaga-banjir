@@ -129,11 +129,22 @@
                 <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
                 Ekspor Excel (.xlsx)
             </button>
-            <button onclick="resetToDefault()" class="w-full flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-300 py-2 px-3 rounded-xl text-xs font-medium transition border border-slate-700">
+            <div class="grid grid-cols-2 gap-1.5">
+                <button onclick="exportJSON()" class="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 py-2 px-2 rounded-xl text-[11px] font-medium transition border border-slate-700">
+                    <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                    Backup
+                </button>
+                <button onclick="triggerImportJSON()" class="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 py-2 px-2 rounded-xl text-[11px] font-medium transition border border-slate-700">
+                    <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+                    Restore
+                </button>
+            </div>
+            <input type="file" id="import-json-input" accept=".json" class="hidden" onchange="importJSON(event)">
+            <button onclick="resetToDefault()" class="w-full flex items-center justify-center gap-2 bg-slate-800 hover:bg-red-900/60 text-slate-300 hover:text-red-200 py-2 px-3 rounded-xl text-xs font-medium transition border border-slate-700">
                 <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
                 Reset Data Contoh
             </button>
-            <p class="text-[10px] text-center text-slate-500 pt-1">Data tersimpan otomatis di lokal</p>
+            <p id="sidebar-db-note" class="text-[10px] text-center text-teal-400 pt-1">Database Cloud Real-time</p>
         </div>
     </aside>
 
@@ -152,7 +163,12 @@
                 <h2 id="page-title" class="text-xl md:text-2xl font-bold text-slate-900">Dashboard & Ringkasan Situasi</h2>
                 <p id="page-subtitle" class="text-xs md:text-sm text-slate-500 mt-0.5">Pemantauan real-time dampak banjir, pengungsian, dan kebutuhan logistik tingkat kelurahan.</p>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+                <!-- Database Connection Status Indicator -->
+                <div id="db-status-badge" class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold shadow-sm">
+                    <span id="db-status-dot" class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+                    <span id="db-status-text">Menghubungkan...</span>
+                </div>
                 <button onclick="window.print()" class="flex items-center gap-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-sm transition">
                     <i data-lucide="printer" class="w-4 h-4"></i>
                     Cetak Sitrep
@@ -564,6 +580,135 @@
         </div>
     </div>
 
+    <!-- Custom Confirm Modal (No browser confirm()) -->
+    <div id="confirm-backdrop" class="no-print fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[60] hidden items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-sm p-5">
+            <div class="flex items-start gap-3">
+                <div class="p-2 bg-red-100 text-red-600 rounded-xl shrink-0">
+                    <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+                </div>
+                <div>
+                    <h4 id="confirm-title" class="text-sm font-bold text-slate-900">Konfirmasi</h4>
+                    <p id="confirm-msg" class="text-xs text-slate-600 mt-1">Apakah Anda yakin?</p>
+                </div>
+            </div>
+            <div class="flex justify-end gap-2 mt-5">
+                <button type="button" onclick="closeConfirmModal()" class="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200">Batal</button>
+                <button type="button" id="confirm-ok-btn" class="px-3.5 py-2 rounded-lg text-xs font-semibold text-white bg-red-600 hover:bg-red-700">Ya, Lanjutkan</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firebase SDK (Real-time Firestore Database) -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global bridge for classic script functions
+        window._dbBridge = {
+            ready: false,
+            saveDoc: async (data) => false
+        };
+
+        function setDbStatus(state, text) {
+            const badge = document.getElementById('db-status-badge');
+            const dot = document.getElementById('db-status-dot');
+            const txt = document.getElementById('db-status-text');
+            if (!badge || !dot || !txt) return;
+            txt.textContent = text;
+            if (state === 'connected') {
+                badge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold shadow-sm';
+                dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+            } else if (state === 'syncing') {
+                badge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 text-xs font-semibold shadow-sm';
+                dot.className = 'w-2 h-2 rounded-full bg-blue-500 animate-pulse';
+            } else {
+                badge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-xl bg-red-50 text-red-700 border border-red-200 text-xs font-semibold shadow-sm';
+                dot.className = 'w-2 h-2 rounded-full bg-red-500';
+            }
+        }
+
+        async function initFirebase() {
+            try {
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'siagabanjir-kelurahan';
+                const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+                if (!firebaseConfig) {
+                    setDbStatus('offline', 'Mode Offline');
+                    return;
+                }
+
+                const app = initializeApp(firebaseConfig);
+                const auth = getAuth(app);
+                const db = getFirestore(app);
+
+                // Authenticate BEFORE any Firestore operation (Rule 3)
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                const user = auth.currentUser;
+                if (!user) {
+                    setDbStatus('offline', 'Gagal Autentikasi');
+                    return;
+                }
+
+                // Public collaborative document path (Rule 1)
+                const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'sitrep_banjir', 'kelurahan_aktif');
+
+                window._dbBridge.saveDoc = async (payload) => {
+                    if (!auth.currentUser) return false;
+                    setDbStatus('syncing', 'Menyinkronkan...');
+                    try {
+                        await setDoc(docRef, {
+                            payload: JSON.stringify(payload),
+                            updatedAt: new Date().toISOString(),
+                            updatedBy: auth.currentUser.uid
+                        });
+                        setDbStatus('connected', 'Terhubung (Real-time)');
+                        return true;
+                    } catch (err) {
+                        console.error('Firestore save error:', err);
+                        setDbStatus('offline', 'Gagal Simpan');
+                        return false;
+                    }
+                };
+                window._dbBridge.ready = true;
+
+                // Real-time listener with error callback
+                onSnapshot(docRef, (snap) => {
+                    if (snap.exists()) {
+                        try {
+                            const remote = JSON.parse(snap.data().payload);
+                            if (remote && remote.meta && remote.wilayah) {
+                                window.applyRemoteData(remote);
+                            }
+                        } catch (e) {
+                            console.error('Parse error:', e);
+                        }
+                        setDbStatus('connected', 'Terhubung (Real-time)');
+                    } else {
+                        // Seed initial template data on first load
+                        if (window.getCurrentData) {
+                            window._dbBridge.saveDoc(window.getCurrentData());
+                        }
+                    }
+                }, (error) => {
+                    console.error('Firestore snapshot error:', error);
+                    setDbStatus('offline', 'Koneksi Terputus');
+                });
+
+            } catch (err) {
+                console.error('Firebase init error:', err);
+                setDbStatus('offline', 'Mode Offline');
+            }
+        }
+
+        window.addEventListener('DOMContentLoaded', initFirebase);
+    </script>
+
     <script>
         // ==================== DEFAULT DATA (Sesuai Template Excel) ====================
         const DEFAULT_DATA = {
@@ -625,25 +770,94 @@
         let doughnutChartInstance = null;
 
         function loadData() {
-            const saved = localStorage.getItem('siagabanjir_kelurahan_v1');
-            if (saved) {
-                try { appData = JSON.parse(saved); } catch (e) { appData = JSON.parse(JSON.stringify(DEFAULT_DATA)); }
-            } else {
-                appData = JSON.parse(JSON.stringify(DEFAULT_DATA));
-            }
+            appData = JSON.parse(JSON.stringify(DEFAULT_DATA));
         }
 
-        function saveData(msg = null) {
-            localStorage.setItem('siagabanjir_kelurahan_v1', JSON.stringify(appData));
+        window.getCurrentData = () => appData;
+
+        window.applyRemoteData = (remoteData) => {
+            appData = remoteData;
             refreshAll();
+        };
+
+        let metaSaveTimer = null;
+        function saveData(msg = null, debounce = false) {
+            refreshAll();
+            if (window._dbBridge && window._dbBridge.ready) {
+                const runSave = () => window._dbBridge.saveDoc(appData);
+                if (debounce) {
+                    clearTimeout(metaSaveTimer);
+                    metaSaveTimer = setTimeout(runSave, 500);
+                } else {
+                    runSave();
+                }
+            }
             if (msg) showToast(msg);
         }
 
+        function showConfirm(title, message, onConfirm) {
+            document.getElementById('confirm-title').textContent = title;
+            document.getElementById('confirm-msg').textContent = message;
+            const okBtn = document.getElementById('confirm-ok-btn');
+            okBtn.onclick = () => {
+                closeConfirmModal();
+                onConfirm();
+            };
+            document.getElementById('confirm-backdrop').classList.remove('hidden');
+            document.getElementById('confirm-backdrop').classList.add('flex');
+            lucide.createIcons();
+        }
+
+        function closeConfirmModal() {
+            document.getElementById('confirm-backdrop').classList.add('hidden');
+            document.getElementById('confirm-backdrop').classList.remove('flex');
+        }
+
         function resetToDefault() {
-            if (confirm("Yakin ingin mereset seluruh data kembali ke data contoh awal?")) {
-                appData = JSON.parse(JSON.stringify(DEFAULT_DATA));
-                saveData("Data berhasil direset ke template awal");
-            }
+            showConfirm(
+                "Reset Data Contoh",
+                "Yakin ingin mereset seluruh data di database kembali ke data contoh awal?",
+                () => {
+                    appData = JSON.parse(JSON.stringify(DEFAULT_DATA));
+                    saveData("Data berhasil direset ke template awal");
+                }
+            );
+        }
+
+        function exportJSON() {
+            const blob = new Blob([JSON.stringify(appData, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `Backup_SiagaBanjir_${appData.meta.kelurahan.replace(/\s+/g, '_')}_${appData.meta.tanggal}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast("File backup JSON berhasil diunduh");
+        }
+
+        function triggerImportJSON() {
+            document.getElementById('import-json-input').click();
+        }
+
+        function importJSON(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const parsed = JSON.parse(e.target.result);
+                    if (parsed.meta && Array.isArray(parsed.wilayah)) {
+                        appData = parsed;
+                        saveData("Data backup JSON berhasil dipulihkan ke database");
+                    } else {
+                        showToast("Format file JSON tidak valid");
+                    }
+                } catch (err) {
+                    showToast("Gagal membaca file JSON");
+                }
+            };
+            reader.readAsText(file);
+            event.target.value = '';
         }
 
         // ==================== UTILITIES ====================
@@ -740,7 +954,7 @@
 
         function updateMeta(field, value) {
             appData.meta[field] = value;
-            saveData();
+            saveData(null, true);
         }
 
         // ==================== KPI & CHARTS ====================
@@ -1032,58 +1246,9 @@
 
         // ==================== CRUD MODALS ====================
         function deleteItem(collection, id) {
-            if (confirm("Hapus data ini?")) {
+            showConfirm("Hapus Data", "Yakin ingin menghapus data ini dari database?", () => {
                 appData[collection] = appData[collection].filter(x => x.id !== id);
-                saveData("Data berhasil dihapus");
-            }
-        }
-
-        function closeModal() {
-            document.getElementById('modal-backdrop').classList.add('hidden');
-            document.getElementById('modal-backdrop').classList.remove('flex');
-        }
-
-        function openModal(title, fieldsHtml, onSubmit) {
-            document.getElementById('modal-title').textContent = title;
-            const form = document.getElementById('modal-form');
-            form.innerHTML = fieldsHtml + `
-                <div class="flex justify-end gap-2 pt-3 border-t border-slate-200">
-                    <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200">Batal</button>
-                    <button type="submit" class="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700">Simpan Data</button>
-                </div>
-            `;
-            form.onsubmit = (e) => { e.preventDefault(); onSubmit(new FormData(form)); closeModal(); };
-            document.getElementById('modal-backdrop').classList.remove('hidden');
-            document.getElementById('modal-backdrop').classList.add('flex');
-        }
-
-        function openWilayahModal(id = null) {
-            const x = id ? appData.wilayah.find(i => i.id === id) : { rw: `RW ${String(appData.wilayah.length + 1).padStart(2,'0')}`, rt: 0, tinggi: 0, status: 'Aman', kk: 0, jiwa: 0, mengungsi: 0, lansia: 0, balita: 0, bumil: 0, disabilitas: 0, sakit: 0, ket: '' };
-            openModal(id ? `Edit Data ${x.rw}` : 'Tambah Data RW', `
-                <div class="grid grid-cols-2 gap-3 text-xs">
-                    <div><label class="font-semibold text-slate-600">Nama RW</label><input name="rw" value="${x.rw}" required class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                    <div><label class="font-semibold text-slate-600">Status Genangan</label>
-                        <select name="status" class="w-full mt-1 px-3 py-2 border rounded-lg bg-white">
-                            ${['Aman','Surut','Waspada','Siaga','Awas / Evakuasi'].map(s => `<option ${x.status===s?'selected':''}>${s}</option>`).join('')}
-                        </select>
-                    </div>
-                    <div><label class="font-semibold text-slate-600">Jumlah RT Terdampak</label><input type="number" name="rt" value="${x.rt}" min="0" class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                    <div><label class="font-semibold text-slate-600">Ketinggian Air (cm)</label><input type="number" name="tinggi" value="${x.tinggi}" min="0" class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                    <div><label class="font-semibold text-slate-600">KK Terdampak</label><input type="number" name="kk" value="${x.kk}" min="0" class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                    <div><label class="font-semibold text-slate-600">Jiwa Terdampak</label><input type="number" name="jiwa" value="${x.jiwa}" min="0" class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                    <div><label class="font-semibold text-slate-600">Jiwa Mengungsi</label><input type="number" name="mengungsi" value="${x.mengungsi}" min="0" class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                    <div><label class="font-semibold text-slate-600">Lansia</label><input type="number" name="lansia" value="${x.lansia}" min="0" class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                    <div><label class="font-semibold text-slate-600">Balita</label><input type="number" name="balita" value="${x.balita}" min="0" class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                    <div><label class="font-semibold text-slate-600">Ibu Hamil</label><input type="number" name="bumil" value="${x.bumil}" min="0" class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                    <div><label class="font-semibold text-slate-600">Disabilitas</label><input type="number" name="disabilitas" value="${x.disabilitas}" min="0" class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                    <div><label class="font-semibold text-slate-600">Luka / Sakit</label><input type="number" name="sakit" value="${x.sakit}" min="0" class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                    <div class="col-span-2"><label class="font-semibold text-slate-600">Keterangan / Penyebab</label><input name="ket" value="${x.ket}" class="w-full mt-1 px-3 py-2 border rounded-lg"></div>
-                </div>
-            `, (fd) => {
-                const item = { id: id || Date.now(), rw: fd.get('rw'), status: fd.get('status'), rt: +fd.get('rt'), tinggi: +fd.get('tinggi'), kk: +fd.get('kk'), jiwa: +fd.get('jiwa'), mengungsi: +fd.get('mengungsi'), lansia: +fd.get('lansia'), balita: +fd.get('balita'), bumil: +fd.get('bumil'), disabilitas: +fd.get('disabilitas'), sakit: +fd.get('sakit'), ket: fd.get('ket') };
-                if (id) appData.wilayah = appData.wilayah.map(i => i.id === id ? item : i);
-                else appData.wilayah.push(item);
-                saveData("Data wilayah berhasil disimpan");
+                saveData("Data berhasil dihapus dari database");
             });
         }
 
